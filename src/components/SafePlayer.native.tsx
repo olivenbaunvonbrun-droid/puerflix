@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   StyleSheet,
@@ -6,16 +6,10 @@ import {
   useWindowDimensions,
   Text,
   TouchableOpacity,
-  Modal,
-  Linking,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
-import * as WebBrowser from 'expo-web-browser';
 import { THEME } from '../constants/theme';
-import { ShieldCheck, Maximize2, RefreshCw, Globe, ExternalLink, X } from 'lucide-react-native';
-import { StorageService } from '../services/storageService';
-import { ParentSettings } from '../types';
-import { PinModal } from './PinModal';
+import { ShieldCheck, Maximize2, RefreshCw } from 'lucide-react-native';
 
 interface SafePlayerProps {
   videoId: string;
@@ -27,69 +21,150 @@ interface SafePlayerProps {
 }
 
 // Android package and iOS bundle identifier.
-// YouTube's current embedded-player requirements use this as the app identity
-// when a mobile WebView supplies an explicit HTTP Referer.
+// YouTube's embedded-player specification requires a canonical HTTPS origin
+// with trailing slash in loadDataWithBaseURL plus strict-origin-when-cross-origin.
 const APP_ORIGIN = 'https://com.puerflix.app';
+const APP_BASE_URL = 'https://com.puerflix.app/';
 
-const buildEmbedUrl = (videoId: string) =>
-  `https://www.youtube.com/embed/${encodeURIComponent(
-    videoId
-  )}?autoplay=1&controls=1&playsinline=1&fs=1&rel=0`;
+const YT_STATE_MAP: Record<number, string> = {
+  [-1]: 'unstarted',
+  0: 'ended',
+  1: 'playing',
+  2: 'paused',
+  3: 'buffering',
+  5: 'video cued',
+};
 
-const buildPlayerHtml = (videoId: string) => `
-<!DOCTYPE html>
+const isAllowedPlayerNavigation = (rawUrl?: string): boolean => {
+  const url = (rawUrl || '').trim();
+  if (!url || url === 'about:blank') {
+    return true;
+  }
+
+  // Strictly block any external app intent or non-HTTPS scheme
+  if (
+    url.startsWith('intent://') ||
+    url.startsWith('vnd.youtube') ||
+    url.startsWith('market://') ||
+    url.startsWith('mailto:') ||
+    url.startsWith('tel:')
+  ) {
+    return false;
+  }
+
+  // Only allow our local base origin and official YouTube embed player frames
+  if (
+    url === APP_ORIGIN ||
+    url.startsWith(APP_BASE_URL) ||
+    url.startsWith('https://www.youtube.com/embed/') ||
+    url.startsWith('https://www.youtube-nocookie.com/embed/')
+  ) {
+    return true;
+  }
+
+  // Fail-closed: block watch pages, channels, search, feeds, youtu.be and external sites
+  return false;
+};
+
+const buildPlayerHtml = (videoId: string) => {
+  const safeVideoId = encodeURIComponent(videoId);
+  const safeOrigin = encodeURIComponent(APP_ORIGIN);
+  const iframeSrc =
+    `https://www.youtube.com/embed/${safeVideoId}` +
+    `?autoplay=1&controls=1&playsinline=1&fs=1&rel=0&enablejsapi=1` +
+    `&origin=${safeOrigin}&widget_referrer=${safeOrigin}`;
+
+  return `<!DOCTYPE html>
 <html>
 <head>
+  <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100%; height: 100%; background: #000000; overflow: hidden; }
-    iframe { width: 100%; height: 100%; border: none; }
+    iframe { width: 100%; height: 100%; border: none; display: block; }
   </style>
 </head>
 <body>
   <iframe
     id="yt-player"
-    src="https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&controls=1&playsinline=1&fs=1&rel=0&enablejsapi=1&origin=${encodeURIComponent(APP_ORIGIN)}"
+    src="${iframeSrc}"
+    referrerpolicy="strict-origin-when-cross-origin"
     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
     allowfullscreen
   ></iframe>
-</body>
-</html>
-`;
+  <script>
+    function postToApp(payload) {
+      try {
+        if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+          window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+        }
+      } catch (e) {}
+    }
+    var tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    var firstScriptTag = document.getElementsByTagName('script')[0];
+    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
 
-const buildWatchUrl = (videoId: string) =>
-  `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+    function onYouTubeIframeAPIReady() {
+      try {
+        new YT.Player('yt-player', {
+          events: {
+            onReady: function() {
+              postToApp({ type: 'ready' });
+            },
+            onStateChange: function(event) {
+              postToApp({ type: 'stateChange', data: event.data });
+            },
+            onError: function(event) {
+              postToApp({ type: 'error', code: event.data });
+            }
+          }
+        });
+      } catch (e) {
+        postToApp({ type: 'apiError', message: String(e) });
+      }
+    }
+  </script>
+</body>
+</html>`;
+};
+
+const getErrorMessage = (code: number | null): string => {
+  if (code === 101 || code === 150) {
+    return 'O criador bloqueou a reprodução incorporada deste vídeo (código ' + code + ').';
+  }
+  if (code === 152 || code === 153) {
+    return 'YouTube restringiu o player incorporado nesta rede (código ' + code + '). Toque para tentar novamente.';
+  }
+  if (code !== null) {
+    return 'Falha na reprodução (código ' + code + '). Toque para tentar novamente.';
+  }
+  return 'Falha na reprodução. Toque para tentar novamente.';
+};
 
 export const SafePlayer: React.FC<SafePlayerProps> = ({
   videoId,
   onReady,
+  onChangeState,
   isFullScreen = false,
   onToggleFullScreen,
   customWidth,
 }) => {
   const [loading, setLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
+  const [playerErrorCode, setPlayerErrorCode] = useState<number | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [measuredWidth, setMeasuredWidth] = useState<number>(0);
-
-  const [parentSettings, setParentSettings] = useState<ParentSettings | null>(null);
-  const [showCompatMenu, setShowCompatMenu] = useState(false);
-  const [showPinModal, setShowPinModal] = useState(false);
-  const [selectedTarget, setSelectedTarget] = useState<'customTab' | 'youtubeApp'>('customTab');
 
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isTablet = windowWidth >= 768;
 
   useEffect(() => {
-    StorageService.getSettings()
-      .then(setParentSettings)
-      .catch((err) => console.warn('Erro ao carregar configurações parentais:', err));
-  }, []);
-
-  useEffect(() => {
     setLoading(true);
     setHasError(false);
+    setPlayerErrorCode(null);
   }, [videoId]);
 
   const playerWidth = isFullScreen
@@ -106,57 +181,13 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
     ? windowHeight
     : Math.floor((playerWidth * 9) / 16);
 
-  const embedUrl = buildEmbedUrl(videoId);
-  const watchUrl = buildWatchUrl(videoId);
+  const playerHtml = useMemo(() => buildPlayerHtml(videoId), [videoId]);
 
   const reloadPlayer = () => {
     setLoading(true);
     setHasError(false);
+    setPlayerErrorCode(null);
     setRetryKey((current) => current + 1);
-  };
-
-  const handleOpenCompatModal = () => {
-    setShowCompatMenu(true);
-  };
-
-  const handleSelectCompatOption = (target: 'customTab' | 'youtubeApp') => {
-    setSelectedTarget(target);
-    setShowCompatMenu(false);
-    setShowPinModal(true);
-  };
-
-  const handlePinSuccess = async () => {
-    setShowPinModal(false);
-
-    try {
-      if (selectedTarget === 'customTab') {
-        // IMPORTANT: use the normal YouTube watch page here, not /embed/.
-        // The compatibility path is intended to reuse the trusted browser
-        // session/context that already works on networks where anonymous WebView
-        // embeds are challenged by YouTube/BotGuard.
-        await WebBrowser.openBrowserAsync(watchUrl, {
-          toolbarColor: '#000000',
-          secondaryToolbarColor: '#1C1C1E',
-          showTitle: true,
-          enableBarCollapsing: false,
-          showInRecents: false,
-        });
-      } else {
-        // HTTPS App Link is more robust than the vnd.youtube: scheme.
-        // Android can route this to the official YouTube app when installed and
-        // configured; otherwise it opens in the user's browser.
-        await Linking.openURL(watchUrl);
-      }
-    } catch (e) {
-      console.warn('Erro ao abrir Modo Compatibilidade:', e);
-
-      // Last-resort fallback to the normal watch page.
-      try {
-        await WebBrowser.openBrowserAsync(watchUrl);
-      } catch (fallbackError) {
-        console.warn('Erro no fallback externo do YouTube:', fallbackError);
-      }
-    }
   };
 
   return (
@@ -192,10 +223,10 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
         <WebView
           key={`youtube-${videoId}-${retryKey}`}
           source={{
-            html: buildPlayerHtml(videoId),
-            baseUrl: APP_ORIGIN,
+            html: playerHtml,
+            baseUrl: APP_BASE_URL,
           }}
-          originWhitelist={['*']}
+          originWhitelist={['https://*', 'about:blank']}
           style={{
             width: playerWidth,
             height: playerHeight,
@@ -214,17 +245,30 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
           setSupportMultipleWindows={false}
           javaScriptCanOpenWindowsAutomatically={false}
           mixedContentMode="never"
-          onShouldStartLoadWithRequest={(request) => {
-            const url = request.url || '';
-            if (
-              url.startsWith('intent://') ||
-              url.startsWith('vnd.youtube') ||
-              url.startsWith('market://')
-            ) {
-              return false;
+          onMessage={(event) => {
+            try {
+              const msg = JSON.parse(event.nativeEvent.data);
+              if (msg.type === 'ready') {
+                setLoading(false);
+                if (onReady) onReady();
+              } else if (msg.type === 'stateChange') {
+                const stateName = YT_STATE_MAP[msg.data];
+                if (stateName && onChangeState) {
+                  onChangeState(stateName);
+                }
+              } else if (msg.type === 'error') {
+                console.warn('PuerFlix YouTube IFrame API error code:', msg.code);
+                setLoading(false);
+                setPlayerErrorCode(typeof msg.code === 'number' ? msg.code : null);
+                setHasError(true);
+              }
+            } catch {
+              // Ignore non-JSON messages
             }
-            return true;
           }}
+          onShouldStartLoadWithRequest={(request) =>
+            isAllowedPlayerNavigation(request.url)
+          }
           onLoadStart={() => {
             setLoading(true);
             setHasError(false);
@@ -259,17 +303,7 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
           >
             <RefreshCw size={13} color="#FEE2E2" />
             <Text style={styles.errorBannerText}>
-              Falha na reprodução. Toque para tentar novamente.
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.compatBanner}
-            onPress={handleOpenCompatModal}
-            activeOpacity={0.85}
-          >
-            <Globe size={13} color="#93C5FD" />
-            <Text style={styles.compatBannerText}>
-              Abrir modo de compatibilidade (PIN)
+              {getErrorMessage(playerErrorCode)}
             </Text>
           </TouchableOpacity>
         </View>
@@ -280,7 +314,7 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
           <View style={styles.assistantHeader}>
             <View style={styles.safeTag}>
               <ShieldCheck size={14} color="#10B981" />
-              <Text style={styles.safeTagText}>Reprodução Protegida</Text>
+              <Text style={styles.safeTagText}>Reprodução 100% Interna Protegida</Text>
             </View>
           </View>
 
@@ -301,18 +335,6 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
             )}
 
             <TouchableOpacity
-              style={[styles.actionButton, styles.compatBtn]}
-              onPress={handleOpenCompatModal}
-              activeOpacity={0.8}
-              accessibilityLabel="Modo Compatibilidade"
-            >
-              <Globe size={12} color="#60A5FA" />
-              <Text style={styles.compatBtnText} numberOfLines={1}>
-                Compatibilidade
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
               style={[styles.actionButton, styles.reloadBtn]}
               onPress={reloadPlayer}
               activeOpacity={0.8}
@@ -325,91 +347,6 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
             </TouchableOpacity>
           </View>
         </View>
-      )}
-
-      <Modal
-        visible={showCompatMenu}
-        transparent={true}
-        animationType="fade"
-        onRequestClose={() => setShowCompatMenu(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.compatModalBox}>
-            <View style={styles.compatModalHeader}>
-              <View style={styles.compatHeaderTitleRow}>
-                <Globe size={20} color="#3B82F6" />
-                <Text style={styles.compatModalTitle}>Modo de Compatibilidade</Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => setShowCompatMenu(false)}
-                style={styles.compatCloseBtn}
-              >
-                <X size={18} color="#9CA3AF" />
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.compatModalDescription}>
-              Se a reprodução integrada for recusada nesta rede, use um dos modos abaixo. Eles abrem a página normal do vídeo, em vez do player incorporado.
-            </Text>
-
-            <TouchableOpacity
-              style={styles.compatOptionCardPrimary}
-              onPress={() => handleSelectCompatOption('customTab')}
-              activeOpacity={0.85}
-            >
-              <View style={styles.compatOptionIconBox}>
-                <Globe size={22} color="#FFFFFF" />
-              </View>
-              <View style={styles.compatOptionTextBox}>
-                <View style={styles.compatOptionTitleRow}>
-                  <Text style={styles.compatOptionTitlePrimary}>
-                    Navegador Seguro
-                  </Text>
-                  <View style={styles.recommendedBadge}>
-                    <Text style={styles.recommendedBadgeText}>Recomendado</Text>
-                  </View>
-                </View>
-                <Text style={styles.compatOptionDescPrimary}>
-                  Abre a página normal do vídeo em uma Custom Tab e reutiliza a sessão do navegador do aparelho. Requer PIN.
-                </Text>
-              </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.compatOptionCardSecondary}
-              onPress={() => handleSelectCompatOption('youtubeApp')}
-              activeOpacity={0.85}
-            >
-              <View style={styles.compatOptionIconBoxSecondary}>
-                <ExternalLink size={20} color="#9CA3AF" />
-              </View>
-              <View style={styles.compatOptionTextBox}>
-                <Text style={styles.compatOptionTitleSecondary}>
-                  Abrir no YouTube
-                </Text>
-                <Text style={styles.compatOptionDescSecondary}>
-                  Abre a URL oficial do vídeo. O Android usará o app do YouTube quando disponível e configurado. Requer PIN.
-                </Text>
-              </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.compatCancelBtn}
-              onPress={() => setShowCompatMenu(false)}
-            >
-              <Text style={styles.compatCancelBtnText}>Voltar ao PuerFlix</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      {showPinModal && parentSettings && (
-        <PinModal
-          visible={showPinModal}
-          settings={parentSettings}
-          onSuccess={handlePinSuccess}
-          onClose={() => setShowPinModal(false)}
-        />
       )}
     </View>
   );
@@ -474,7 +411,7 @@ const styles = StyleSheet.create({
     width: '100%',
     flexDirection: 'row',
     alignItems: 'stretch',
-    gap: 6,
+    gap: 8,
   },
   actionButton: {
     flex: 1,
@@ -482,21 +419,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 8,
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
     borderRadius: 7,
     borderWidth: 1,
-  },
-  compatBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#3B82F6',
-  },
-  compatBtnText: {
-    flexShrink: 1,
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#93C5FD',
   },
   reloadBtn: {
     backgroundColor: '#2C2C2E',
@@ -504,7 +431,7 @@ const styles = StyleSheet.create({
   },
   reloadBtnText: {
     flexShrink: 1,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     color: '#D4D4D4',
   },
@@ -514,7 +441,7 @@ const styles = StyleSheet.create({
   },
   fullscreenBtnText: {
     flexShrink: 1,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     color: '#FFFFFF',
   },
@@ -525,7 +452,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 6,
     backgroundColor: '#7F1D1D',
-    paddingVertical: 7,
+    paddingVertical: 8,
     paddingHorizontal: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -534,153 +461,6 @@ const styles = StyleSheet.create({
     color: '#FEE2E2',
     fontSize: 11,
     fontWeight: '700',
-  },
-  compatBanner: {
-    flexDirection: 'row',
-    gap: 6,
-    backgroundColor: '#1E3A8A',
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderTopWidth: 1,
-    borderTopColor: '#1E40AF',
-  },
-  compatBannerText: {
-    color: '#BFDBFE',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.75)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  compatModalBox: {
-    width: '100%',
-    maxWidth: 480,
-    backgroundColor: '#18181B',
-    borderRadius: 16,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: '#27272A',
-  },
-  compatModalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  compatHeaderTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
     flexShrink: 1,
-  },
-  compatModalTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    flexShrink: 1,
-  },
-  compatCloseBtn: {
-    padding: 4,
-  },
-  compatModalDescription: {
-    fontSize: 13,
-    color: '#9CA3AF',
-    lineHeight: 18,
-    marginBottom: 16,
-  },
-  compatOptionCardPrimary: {
-    flexDirection: 'row',
-    backgroundColor: '#1E293B',
-    borderWidth: 1,
-    borderColor: '#3B82F6',
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 10,
-    alignItems: 'center',
-    gap: 12,
-  },
-  compatOptionIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 10,
-    backgroundColor: '#2563EB',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  compatOptionTextBox: {
-    flex: 1,
-  },
-  compatOptionTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 2,
-    flexWrap: 'wrap',
-  },
-  compatOptionTitlePrimary: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  recommendedBadge: {
-    backgroundColor: '#10B981',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  recommendedBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  compatOptionDescPrimary: {
-    fontSize: 12,
-    color: '#93C5FD',
-    lineHeight: 16,
-  },
-  compatOptionCardSecondary: {
-    flexDirection: 'row',
-    backgroundColor: '#27272A',
-    borderWidth: 1,
-    borderColor: '#3F3F46',
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 16,
-    alignItems: 'center',
-    gap: 12,
-  },
-  compatOptionIconBoxSecondary: {
-    width: 42,
-    height: 42,
-    borderRadius: 10,
-    backgroundColor: '#3F3F46',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  compatOptionTitleSecondary: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#E4E4E7',
-    marginBottom: 2,
-  },
-  compatOptionDescSecondary: {
-    fontSize: 12,
-    color: '#A1A1AA',
-    lineHeight: 16,
-  },
-  compatCancelBtn: {
-    alignItems: 'center',
-    paddingVertical: 10,
-  },
-  compatCancelBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#71717A',
   },
 });

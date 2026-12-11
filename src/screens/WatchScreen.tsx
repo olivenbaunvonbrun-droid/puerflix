@@ -173,16 +173,66 @@ export const WatchScreen: React.FC<WatchScreenProps> = ({
     </View>
   );
 
-  if (isFullScreen) {
-    return (
-      <View style={styles.fullScreenContainer}>
-        <StatusBar hidden={true} />
-        <SafePlayer
-          videoId={video.id}
-          isFullScreen={true}
-          onToggleFullScreen={() => setIsFullScreen(false)}
-        />
-        {/* Floating Top Bar with Exit Button */}
+  return (
+    <View style={isFullScreen ? styles.fullScreenContainer : styles.container}>
+      <StatusBar hidden={isFullScreen} style="light" />
+      {/* Top Bar with Back Navigation */}
+      {!isFullScreen && (
+        <View style={[styles.topBar, isTablet && styles.topBarTablet]}>
+          <TouchableOpacity style={styles.backButton} onPress={onBack}>
+            <ArrowLeft size={22} color={THEME.colors.textPrimary} />
+            <Text style={styles.backText}>Voltar aos vídeos</Text>
+          </TouchableOpacity>
+          <View style={styles.safeBadge}>
+            <ShieldCheck size={14} color="#10B981" />
+            <Text style={styles.safeBadgeText}>Ambiente Seguro</Text>
+          </View>
+        </View>
+      )}
+
+      {isTablet ? (
+        /* TABLET & DESKTOP 2-COLUMN SPLIT VIEW (preserves single SafePlayer instance in fullscreen) */
+        <View style={isFullScreen ? styles.tabletWrapperFullScreen : styles.tabletWrapper}>
+          <ScrollView
+            style={isFullScreen ? styles.tabletLeftColFullScreen : styles.tabletLeftCol}
+            contentContainerStyle={isFullScreen ? styles.fullScreenContent : undefined}
+            scrollEnabled={!isFullScreen}
+            showsVerticalScrollIndicator={false}
+          >
+            <SafePlayer
+              videoId={video.id}
+              isFullScreen={isFullScreen}
+              onToggleFullScreen={() => setIsFullScreen((prev) => !prev)}
+              customWidth={tabletLeftColWidth}
+            />
+            {!isFullScreen && renderVideoDetails()}
+          </ScrollView>
+          {!isFullScreen && (
+            <ScrollView style={styles.tabletRightCol} showsVerticalScrollIndicator={false}>
+              {renderRecommendations()}
+            </ScrollView>
+          )}
+        </View>
+      ) : (
+        /* MOBILE SINGLE COLUMN (preserves single SafePlayer instance in fullscreen) */
+        <View style={{ flex: 1, width: '100%' }}>
+          <SafePlayer
+            videoId={video.id}
+            isFullScreen={isFullScreen}
+            onToggleFullScreen={() => setIsFullScreen((prev) => !prev)}
+            customWidth={width}
+          />
+          {!isFullScreen && (
+            <ScrollView style={styles.contentScroll} showsVerticalScrollIndicator={false}>
+              {renderVideoDetails()}
+              {renderRecommendations()}
+            </ScrollView>
+          )}
+        </View>
+      )}
+
+      {/* Floating Top Bar with Exit Button when in fullscreen */}
+      {isFullScreen && (
         <View style={styles.fullScreenOverlayBar}>
           <TouchableOpacity
             style={styles.exitFullScreenBtn}
@@ -196,55 +246,6 @@ export const WatchScreen: React.FC<WatchScreenProps> = ({
           <Text style={styles.fullScreenVideoTitle} numberOfLines={1}>
             {video.title}
           </Text>
-        </View>
-      </View>
-    );
-  }
-
-  return (
-    <View style={styles.container}>
-      <StatusBar hidden={false} style="light" />
-      {/* Top Bar with Back Navigation */}
-      <View style={[styles.topBar, isTablet && styles.topBarTablet]}>
-        <TouchableOpacity style={styles.backButton} onPress={onBack}>
-          <ArrowLeft size={22} color={THEME.colors.textPrimary} />
-          <Text style={styles.backText}>Voltar aos vídeos</Text>
-        </TouchableOpacity>
-        <View style={styles.safeBadge}>
-          <ShieldCheck size={14} color="#10B981" />
-          <Text style={styles.safeBadgeText}>Ambiente Seguro</Text>
-        </View>
-      </View>
-
-      {isTablet ? (
-        /* TABLET & DESKTOP 2-COLUMN SPLIT VIEW */
-        <View style={styles.tabletWrapper}>
-          <ScrollView style={styles.tabletLeftCol} showsVerticalScrollIndicator={false}>
-            <SafePlayer
-              videoId={video.id}
-              isFullScreen={false}
-              onToggleFullScreen={() => setIsFullScreen(true)}
-              customWidth={tabletLeftColWidth}
-            />
-            {renderVideoDetails()}
-          </ScrollView>
-          <ScrollView style={styles.tabletRightCol} showsVerticalScrollIndicator={false}>
-            {renderRecommendations()}
-          </ScrollView>
-        </View>
-      ) : (
-        /* MOBILE SINGLE COLUMN */
-        <View style={{ flex: 1 }}>
-          <SafePlayer
-            videoId={video.id}
-            isFullScreen={false}
-            onToggleFullScreen={() => setIsFullScreen(true)}
-            customWidth={width}
-          />
-          <ScrollView style={styles.contentScroll} showsVerticalScrollIndicator={false}>
-            {renderVideoDetails()}
-            {renderRecommendations()}
-          </ScrollView>
         </View>
       )}
     </View>
@@ -280,9 +281,24 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     gap: 20,
   },
+  tabletWrapperFullScreen: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+  },
   tabletLeftCol: {
     flex: 1.6,
     overflow: 'hidden',
+  },
+  tabletLeftColFullScreen: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+  },
+  fullScreenContent: {
+    flexGrow: 1,
+    width: '100%',
+    height: '100%',
   },
   tabletRightCol: {
     flex: 1,
