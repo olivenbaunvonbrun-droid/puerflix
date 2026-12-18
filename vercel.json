@@ -1,10 +1,8 @@
 {
-  "outputDirectory": "landing",
-  "cleanUrls": false,
+  "buildCommand": "node scripts/build-web.js",
+  "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/obrigado", "destination": "/obrigado.html" },
-    { "source": "/instalar", "destination": "/obrigado.html" },
-    { "source": "/player", "destination": "/player.html" },
-    { "source": "/iframe_v2", "destination": "/iframe_v2.html" }
+    { "source": "/api/(.*)", "destination": "/api/$1" },
+    { "source": "/((?!api/|_expo/|assets/|icon\\.png|favicon\\.png|favicon\\.ico|manifest\\.json).*)", "destination": "/index.html" }
   ]
 }

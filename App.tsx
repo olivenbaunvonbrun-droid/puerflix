@@ -106,7 +106,7 @@ export default function App() {
   const loadInitialData = async () => {
     setLoading(true);
     try {
-      // 1. Check device license & One-Click URL activation immediately
+      // 1. Check device license & auto-unlock personal family mode on Web
       let currentLicense = await LicenseService.getStoredLicense();
       if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location) {
         const params = new URLSearchParams(window.location.search);
@@ -116,6 +116,12 @@ export default function App() {
           const actResult = await LicenseService.activateLicense(urlKey);
           if (actResult.valid && actResult.license) {
             currentLicense = actResult.license;
+          }
+        } else if (!currentLicense || !currentLicense.isLicensed) {
+          // Personal family online version: unlock automatically on any device
+          const autoResult = await LicenseService.activateLicense('PUER-BRUNO-PRO-2026', 'familia@puerflix.app');
+          if (autoResult.valid && autoResult.license) {
+            currentLicense = autoResult.license;
           }
         }
       }

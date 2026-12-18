@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { View, StyleSheet, Text, TouchableOpacity, Platform, useWindowDimensions } from 'react-native';
-import { ExternalLink, ShieldCheck, Maximize2 } from 'lucide-react-native';
+import { View, StyleSheet, Text, TouchableOpacity, useWindowDimensions } from 'react-native';
+import { ShieldCheck, Maximize2, RefreshCw } from 'lucide-react-native';
 
 interface SafePlayerProps {
   videoId: string;
@@ -18,36 +18,34 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
   customWidth,
 }) => {
   const [useFallback, setUseFallback] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const { width, height } = useWindowDimensions();
   const isTablet = width >= 768;
 
   const playerWidth = isFullScreen
     ? width
-    : (customWidth && customWidth > 0)
+    : customWidth && customWidth > 0
     ? customWidth
-    : (isTablet ? Math.min(width * 0.58, 800) : width);
+    : isTablet
+    ? Math.min(width * 0.58, 800)
+    : width;
 
   const playerHeight = isFullScreen
     ? height
     : Math.floor((playerWidth * 9) / 16);
 
-  // Standard embed URL with strict safety parameters (no external recommendations, modest branding, fs=1)
-  const standardEmbedUrl = `https://www.youtube.com/embed/${videoId}?autoplay=1&controls=1&rel=0&modestbranding=1&fs=1`;
-  
-  // Fallback embed URL (alternate privacy-enhanced domain if primary is blocked by network)
-  const fallbackEmbedUrl = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&controls=1&rel=0&modestbranding=1&fs=1`;
+  const webOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://puerflix.vercel.app';
 
+  const safeVideoId = encodeURIComponent(videoId);
+  const safeOrigin = encodeURIComponent(webOrigin);
+  const queryParams = `autoplay=1&controls=1&playsinline=1&rel=0&fs=1&enablejsapi=1&origin=${safeOrigin}&widget_referrer=${safeOrigin}`;
+
+  const standardEmbedUrl = `https://www.youtube.com/embed/${safeVideoId}?${queryParams}`;
+  const fallbackEmbedUrl = `https://www.youtube-nocookie.com/embed/${safeVideoId}?${queryParams}`;
   const activeUrl = useFallback ? fallbackEmbedUrl : standardEmbedUrl;
-
-  const handleOpenSecurePopup = () => {
-    if (typeof window !== 'undefined') {
-      window.open(
-        `https://www.youtube.com/embed/${videoId}?autoplay=1&controls=1&rel=0&modestbranding=1&fs=1`,
-        'PuerFlixSafeWatch',
-        'width=850,height=520,menubar=no,toolbar=no,location=no,status=no'
-      );
-    }
-  };
 
   return (
     <View style={[styles.wrapper, isFullScreen && styles.wrapperFullScreen]}>
@@ -59,15 +57,16 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
       >
         {/* @ts-ignore */}
         <iframe
+          key={`${videoId}-${useFallback ? 'nc' : 'std'}-${reloadNonce}`}
           src={activeUrl}
-          style={{ width: '100%', height: '100%', border: 'none' }}
+          style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+          referrerPolicy="strict-origin-when-cross-origin"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
           allowFullScreen
           title="Safe YouTube Player"
         />
       </View>
 
-      {/* Fallback & Assistance Bar */}
       {!isFullScreen && (
         <View style={[styles.assistantBar, { width: playerWidth }]}>
           <View style={styles.safeTag}>
@@ -89,22 +88,22 @@ export const SafePlayer: React.FC<SafePlayerProps> = ({
 
             <TouchableOpacity
               style={styles.toggleBtn}
-              onPress={() => setUseFallback(!useFallback)}
+              onPress={() => setReloadNonce((n) => n + 1)}
+              activeOpacity={0.8}
             >
-              <Text style={styles.toggleBtnText}>
-                {useFallback ? 'Modo Padrão' : 'Servidor Alternativo'}
-              </Text>
+              <RefreshCw size={11} color="#D4D4D4" />
+              <Text style={styles.toggleBtnText}>Recarregar</Text>
             </TouchableOpacity>
 
-            {Platform.OS === 'web' && (
-              <TouchableOpacity
-                style={styles.popupBtn}
-                onPress={handleOpenSecurePopup}
-              >
-                <ExternalLink size={12} color="#CBD5E1" />
-                <Text style={styles.popupBtnText}>Janela Direta</Text>
-              </TouchableOpacity>
-            )}
+            <TouchableOpacity
+              style={styles.toggleBtn}
+              onPress={() => setUseFallback(!useFallback)}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.toggleBtnText}>
+                {useFallback ? 'Modo Padrão' : 'Alternativo'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
       )}
@@ -141,6 +140,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
     backgroundColor: '#181818',
@@ -160,14 +161,14 @@ const styles = StyleSheet.create({
   actionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   fullscreenBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
     borderRadius: 6,
     backgroundColor: '#262626',
     borderWidth: 1,
@@ -179,8 +180,11 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   toggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: 6,
     backgroundColor: '#262626',
   },
@@ -188,19 +192,5 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: '#D4D4D4',
-  },
-  popupBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    backgroundColor: '#262626',
-  },
-  popupBtnText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#CBD5E1',
   },
 });

@@ -1,0 +1,18 @@
+{
+  "name": "PuerFlix",
+  "short_name": "PuerFlix",
+  "description": "Vídeos escolhidos pelos pais. Liberdade segura para os filhos.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#141414",
+  "theme_color": "#141414",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
