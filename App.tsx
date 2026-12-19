@@ -156,7 +156,7 @@ export default function App() {
       let currentSettings = savedSettings;
       let currentProfiles = savedProfiles;
 
-      // Sync with cloud database if user is logged in with Google
+      // Sync with cloud database if user is logged in
       const cloudUser = await CloudService.getCurrentUser();
       if (cloudUser) {
         const cloudData = await CloudService.fetchUserData(cloudUser.id);
@@ -167,10 +167,16 @@ export default function App() {
           if (cloudData.categories && cloudData.categories.length > 0) {
             currentCategories = cloudData.categories;
           }
+          if (cloudData.profiles && cloudData.profiles.length > 0) {
+            currentProfiles = cloudData.profiles;
+          }
           if (cloudData.settings) {
             currentSettings = { ...savedSettings, ...cloudData.settings, userProfile: cloudUser };
           }
-          await StorageService.loadCloudAccountData(cloudData);
+          await StorageService.loadCloudAccountData({
+            ...cloudData,
+            settings: currentSettings,
+          });
         }
       }
 

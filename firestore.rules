@@ -1,0 +1,13 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /puerflix_accounts/{accountId} {
+      allow get, create, update: if true;
+      allow list, delete: if false;
+    }
+    match /puerflix_shares/{code} {
+      allow get, create: if true;
+      allow list, update, delete: if false;
+    }
+  }
+}

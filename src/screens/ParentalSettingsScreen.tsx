@@ -136,9 +136,10 @@ export const ParentalSettingsScreen: React.FC<ParentalSettingsScreenProps> = ({
   const [selectedTimeLimit, setSelectedTimeLimit] = useState(settings.dailyTimeLimitMinutes);
   const [apiKey, setApiKey] = useState(settings.youtubeApiKey || '');
 
-  // Google Account & Cloud Sync State
+  // Cloud Account & Cross-Device Sync State
   const [userProfile, setUserProfile] = useState<UserProfile | null>(settings.userProfile || null);
   const [googleEmail, setGoogleEmail] = useState('');
+  const [googlePassword, setGooglePassword] = useState('');
   const [googleName, setGoogleName] = useState('');
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
@@ -254,69 +255,99 @@ export const ParentalSettingsScreen: React.FC<ParentalSettingsScreenProps> = ({
   };
 
   /**
-   * Google Sign In / Cloud Account Setup
+   * Cross-Device Cloud Account Sign In / Creation
    */
   const handleGoogleSignIn = async () => {
-    const email = googleEmail.trim() || 'familia@gmail.com';
+    const email = googleEmail.trim().toLowerCase();
+    const password = googlePassword.trim();
     const name = googleName.trim() || email.split('@')[0];
+
+    if (!email || !email.includes('@')) {
+      showFeedback('error', 'Digite um e-mail válido para conectar sua conta.');
+      return;
+    }
+    if (password.length < 4) {
+      showFeedback('error', 'Digite uma senha (mínimo 4 caracteres) para proteger sua conta.');
+      return;
+    }
+
     setIsSigningInGoogle(true);
     setFeedback(null);
 
     try {
-      const { user, data } = await CloudService.loginWithGoogle({
+      const { user, data, isNewAccount } = await CloudService.loginWithGoogle({
         email,
+        password,
         name,
         avatarUrl: `https://api.dicebear.com/7.x/bottts/png?seed=${encodeURIComponent(email)}`,
       });
 
       setUserProfile(user);
-      const updatedSettings: ParentSettings = {
-        ...settings,
-        userProfile: user,
-      };
-      onSaveSettings(updatedSettings);
+      setGooglePassword('');
 
-      // If user had existing channels stored in cloud, prompt / merge them
-      if (data && data.channels && data.channels.length > 0) {
-        onSaveChannels(data.channels);
+      if (!isNewAccount && data && (data.channels?.length > 0 || data.settings)) {
+        const mergedSettings: ParentSettings = {
+          ...settings,
+          ...(data.settings || {}),
+          userProfile: user,
+        };
+        onSaveSettings(mergedSettings);
+        if (data.channels && data.channels.length > 0) {
+          onSaveChannels(data.channels);
+        }
         if (data.categories && data.categories.length > 0) {
           onSaveCategories(data.categories);
         }
-        showFeedback('success', `Bem-vindo de volta, ${user.name}! ${data.channels.length} canais restaurados da nuvem.`);
+        if (data.profiles && data.profiles.length > 0) {
+          setProfiles(data.profiles);
+          await StorageService.loadCloudAccountData({ profiles: data.profiles });
+        }
+        showFeedback(
+          'success',
+          `Bem-vindo de volta, ${user.name}! ${data.channels?.length || 0} canais e suas configurações foram restaurados da nuvem.`
+        );
       } else {
-        // First time cloud sync: backup current local channels to cloud
+        const updatedSettings: ParentSettings = {
+          ...settings,
+          userProfile: user,
+        };
+        onSaveSettings(updatedSettings);
         await CloudService.syncToCloud({
           userId: user.id,
           channels,
           categories,
+          profiles,
           settings: updatedSettings,
         });
-        showFeedback('success', `Conta Google conectada com sucesso! Todos os dados estão agora salvos na nuvem.`);
+        showFeedback(
+          'success',
+          `Conta criada e sincronizada! Use o mesmo e-mail e senha em qualquer dispositivo para acessar tudo.`
+        );
       }
     } catch (e: any) {
-      showFeedback('error', `Falha ao conectar com Google: ${e.message}`);
+      showFeedback('error', e.message || 'Falha ao conectar conta na nuvem.');
     } finally {
       setIsSigningInGoogle(false);
     }
   };
 
   /**
-   * Sair da Conta Google
+   * Sair da Conta na Nuvem
    */
   const handleGoogleSignOut = async () => {
     await CloudService.logout();
     setUserProfile(null);
     const updatedSettings = { ...settings, userProfile: undefined };
     onSaveSettings(updatedSettings);
-    showFeedback('success', 'Você saiu da conta Google.');
+    showFeedback('success', 'Você saiu da conta na nuvem neste dispositivo.');
   };
 
   /**
-   * Sincronizar Tudo Manualmente com a Nuvem
+   * Enviar Alterações Locais para a Nuvem
    */
   const handleManualCloudSync = async () => {
     if (!userProfile?.id) {
-      showFeedback('error', 'Faça login com sua conta Google para sincronizar.');
+      showFeedback('error', 'Faça login na sua conta na nuvem para sincronizar.');
       return;
     }
     setIsSyncingCloud(true);
@@ -325,6 +356,7 @@ export const ParentalSettingsScreen: React.FC<ParentalSettingsScreenProps> = ({
         userId: userProfile.id,
         channels,
         categories,
+        profiles,
         settings,
       });
       const updatedUser: UserProfile = {
@@ -333,9 +365,38 @@ export const ParentalSettingsScreen: React.FC<ParentalSettingsScreenProps> = ({
       };
       setUserProfile(updatedUser);
       onSaveSettings({ ...settings, userProfile: updatedUser });
-      showFeedback('success', 'Tudo sincronizado na nuvem com sucesso!');
+      showFeedback('success', 'Tudo enviado para a nuvem com sucesso! Outros aparelhos já podem baixar.');
     } catch (e: any) {
       showFeedback('error', 'Erro ao sincronizar com a nuvem.');
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
+
+  /**
+   * Baixar Atualizações Feitas em Outros Dispositivos
+   */
+  const handlePullFromCloud = async () => {
+    if (!userProfile?.id) return;
+    setIsSyncingCloud(true);
+    try {
+      const data = await CloudService.fetchUserData(userProfile.id);
+      if (data) {
+        if (data.channels && data.channels.length > 0) onSaveChannels(data.channels);
+        if (data.categories && data.categories.length > 0) onSaveCategories(data.categories);
+        if (data.profiles && data.profiles.length > 0) {
+          setProfiles(data.profiles);
+          await StorageService.loadCloudAccountData({ profiles: data.profiles });
+        }
+        if (data.settings) {
+          onSaveSettings({ ...settings, ...data.settings, userProfile });
+        }
+        showFeedback('success', `Dados atualizados da nuvem! (${data.channels?.length || 0} canais sincronizados)`);
+      } else {
+        showFeedback('error', 'Nenhum backup encontrado na nuvem para esta conta.');
+      }
+    } catch {
+      showFeedback('error', 'Erro ao buscar dados da nuvem.');
     } finally {
       setIsSyncingCloud(false);
     }
@@ -1778,9 +1839,18 @@ export const ParentalSettingsScreen: React.FC<ParentalSettingsScreenProps> = ({
                       ) : (
                         <>
                           <RefreshCw size={15} color="#FFFFFF" />
-                          <Text style={styles.syncNowBtnText}>Sincronizar Tudo Agora</Text>
+                          <Text style={styles.syncNowBtnText}>Enviar p/ Nuvem</Text>
                         </>
                       )}
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[styles.syncNowBtn, { backgroundColor: '#10B981' }]}
+                      onPress={handlePullFromCloud}
+                      disabled={isSyncingCloud}
+                    >
+                      <RefreshCw size={15} color="#FFFFFF" />
+                      <Text style={styles.syncNowBtnText}>Baixar da Nuvem</Text>
                     </TouchableOpacity>
 
                     <TouchableOpacity
@@ -1796,21 +1866,31 @@ export const ParentalSettingsScreen: React.FC<ParentalSettingsScreenProps> = ({
                 /* Not Logged In View */
                 <View style={styles.cloudSignInCard}>
                   <Text style={styles.cloudSignInDesc}>
-                    Conecte sua conta Google para salvar tudo em banco de dados na nuvem. Seus canais adicionados e configurações poderão ser acessados de qualquer aparelho onde você instalar o PuerFlix!
+                    Entre com seu e-mail e crie uma senha para sincronizar seus canais, pastas, perfis e PIN em tempo real entre o site online (puerflix.vercel.app), tablet, celular, PC e TV!
                   </Text>
 
                   <View style={styles.googleInputGroup}>
-                    <Text style={styles.fieldLabel}>E-mail da Conta Google:</Text>
+                    <Text style={styles.fieldLabel}>E-mail da Conta:</Text>
                     <TextInput
                       style={styles.textInputFull}
-                      placeholder="ex: pais@gmail.com"
+                      placeholder="ex: seuemail@gmail.com"
                       value={googleEmail}
                       onChangeText={setGoogleEmail}
                       keyboardType="email-address"
                       autoCapitalize="none"
                     />
 
-                    <Text style={styles.fieldLabel}>Nome do Responsável:</Text>
+                    <Text style={styles.fieldLabel}>Senha de Acesso (mín. 4 caracteres):</Text>
+                    <TextInput
+                      style={styles.textInputFull}
+                      placeholder="Crie ou digite sua senha"
+                      value={googlePassword}
+                      onChangeText={setGooglePassword}
+                      secureTextEntry
+                      autoCapitalize="none"
+                    />
+
+                    <Text style={styles.fieldLabel}>Nome do Responsável (opcional):</Text>
                     <TextInput
                       style={styles.textInputFull}
                       placeholder="ex: Bruno"
@@ -1828,7 +1908,7 @@ export const ParentalSettingsScreen: React.FC<ParentalSettingsScreenProps> = ({
                       ) : (
                         <>
                           <LogIn size={18} color="#FFFFFF" />
-                          <Text style={styles.googleSignInBtnText}>Entrar com Conta Google</Text>
+                          <Text style={styles.googleSignInBtnText}>Entrar / Criar Conta na Nuvem</Text>
                         </>
                       )}
                     </TouchableOpacity>

@@ -219,14 +219,18 @@ export const StorageService = {
   async loadCloudAccountData(cloudData: {
     channels?: Channel[];
     categories?: Category[];
+    profiles?: KidProfile[];
     settings?: ParentSettings | null;
   }): Promise<void> {
     try {
-      if (cloudData.channels && Array.isArray(cloudData.channels)) {
+      if (cloudData.channels && Array.isArray(cloudData.channels) && cloudData.channels.length > 0) {
         await AsyncStorage.setItem(STORAGE_KEYS.CHANNELS, JSON.stringify(cloudData.channels));
       }
-      if (cloudData.categories && Array.isArray(cloudData.categories)) {
+      if (cloudData.categories && Array.isArray(cloudData.categories) && cloudData.categories.length > 0) {
         await AsyncStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(cloudData.categories));
+      }
+      if (cloudData.profiles && Array.isArray(cloudData.profiles) && cloudData.profiles.length > 0) {
+        await AsyncStorage.setItem(STORAGE_KEYS.PROFILES, JSON.stringify(cloudData.profiles));
       }
       if (cloudData.settings) {
         await AsyncStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(cloudData.settings));
@@ -327,8 +331,7 @@ export const StorageService = {
       await AsyncStorage.setItem(STORAGE_KEYS.PROFILES, JSON.stringify(profiles));
       const user = await CloudService.getCurrentUser();
       if (user && user.id) {
-        const settings = await this.getSettings();
-        CloudService.syncToCloud({ userId: user.id, settings: { ...settings, profiles } });
+        CloudService.syncToCloud({ userId: user.id, profiles });
       }
     } catch (e) {
       console.error('Error saving kid profiles:', e);
